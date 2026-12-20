@@ -1,21 +1,22 @@
 name: R1 Abrechnung Automatik
 
-# Selbst-ausloesende Kette fuer OEFFENTLICHE Repos (dort sind Actions-Minuten
-# unbegrenzt). Jeder Lauf plant am Ende den naechsten in ~15 Min ein, unabhaengig
-# von GitHubs unzuverlaessigem Zeitplan. Der Zeitplan bleibt nur als Zuendung/Notnetz.
-# ACHTUNG: NICHT fuer private Repos - dort wuerde die Wartezeit das Minutenkontingent
-# sprengen.
+# Laeuft alle 30 Minuten per Zeitplan (GitHub fuehrt das oft verspaetet aus,
+# das ist egal: jeder Lauf holt alle beendeten Events der letzten 21 Tage nach,
+# die noch nicht abgerechnet sind - state/auto_state.json verhindert Doppelmails).
+#
+# Frueher loeste sich der Workflow alle 15 Min selbst neu aus (sleep 900 +
+# repository_dispatch). Diese Kette ist am 11.12.2026 abgerissen, lief zeitweise
+# doppelt und hat ueber 13'000 Laeufe erzeugt. Darum entfernt.
 
 on:
   schedule:
-    - cron: "7,37 * * * *"       # Zuend-/Notfallplan, falls die Kette mal abreisst
-  workflow_dispatch: {}          # Manuell startbar
-  repository_dispatch:           # Selbst-Ausloeser (Workflow triggert sich hierueber)
+    - cron: "7,37 * * * *"
+  workflow_dispatch: {}            # Manuell startbar (Actions -> Run workflow)
+  repository_dispatch:             # Optional: Anstoss von aussen (z.B. cron-job.org)
     types: [abrechnung]
 
 permissions:
   contents: write
-  actions: write
 
 concurrency:
   group: abrechnung
@@ -24,13 +25,14 @@ concurrency:
 jobs:
   abrechnung:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
 
       - name: Pakete installieren
         run: pip install -r requirements.txt
@@ -48,15 +50,23 @@ jobs:
           MAIL_TO: ${{ secrets.MAIL_TO }}
         run: python tutti_abrechnung.py --auto --out out
 
+      # Status speichern + einmal pro Tag ein Lebenszeichen committen. GitHub schaltet
+      # Zeitplaene in oeffentlichen Repos nach 60 Tagen ohne Aktivitaet sonst ab.
       - name: Abrechnungs-Status speichern
+        if: always()
         run: |
           git config user.name "abrechnung-bot"
           git config user.email "actions@github.com"
           mkdir -p state
           cp out/auto_state.json state/auto_state.json 2>/dev/null || true
-          if [ -f state/auto_state.json ]; then
-            git add state/auto_state.json
-            git diff --cached --quiet || git commit -m "State: abgerechnete Events aktualisiert"
+          heute=$(date -u +%Y-%m-%d)
+          if [ "$(cat state/letzter_lauf.txt 2>/dev/null)" != "$heute" ]; then
+            echo "$heute" > state/letzter_lauf.txt
+          fi
+          git add state/
+          if ! git diff --cached --quiet; then
+            git commit -m "State: $(date -u +%Y-%m-%dT%H:%MZ)"
+            git pull --rebase --quiet || true
             git push
           fi
 
@@ -68,13 +78,3 @@ jobs:
           path: out/
           if-no-files-found: ignore
           retention-days: 90
-
-      # Kette am Leben halten: nach 15 Min naechsten Lauf ausloesen.
-      # if: always() -> laeuft auch, wenn oben etwas schiefging, damit die Kette haelt.
-      - name: Naechsten Lauf in 15 Min einplanen
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          sleep 900
-          gh api repos/${{ github.repository }}/dispatches -f event_type=abrechnung
