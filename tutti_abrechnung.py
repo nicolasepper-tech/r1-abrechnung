@@ -550,6 +550,7 @@ def write_pdf(res, meta, path, zahlen=None):
     doc = SimpleDocTemplate(path, pagesize=A4, topMargin=16*mm, bottomMargin=14*mm,
                             leftMargin=18*mm, rightMargin=18*mm)
     W = doc.width
+    NEG = "" if meta.get("titel") == "RECHNUNG" else "− "
     el = []
 
     def rule(space_before=6, space_after=8, thick=1):
@@ -569,7 +570,7 @@ def write_pdf(res, meta, path, zahlen=None):
 
     # ---- Kopf: Titel links, Logo + Adresse rechts ------------------------
     head = Table([[
-        Paragraph("ABRECHNUNG", title), logo,
+        Paragraph(meta.get("titel", "ABRECHNUNG"), title), logo,
     ], [
         Paragraph(f"{meta['created']}", body),
         Paragraph(f"R1 Trägerverein<br/>Uferstrasse 70<br/>4057 Basel", smallR),
@@ -621,21 +622,33 @@ def write_pdf(res, meta, path, zahlen=None):
             bet_label = f"{pct(res['rate'])} Umsatzbeteiligung (auf Umsatz {chf(res['umsatz'])})"
         else:
             bet_label = "Umsatzbeteiligung (entfällt — privates Event)"
-        rows_sum += [
-            r_("Einnahmen R1-Konto — Karte (brutto)", chf(res["card_total"])),
-            r_("Einnahmen R1-Konto — TWINT (brutto)", chf(z.get("twint_brutto", res["cash_total"]))),
-            r_(f"SumUp-Gebühren ({pct(z.get('sumup_rate', 0.01))})", "− " + chf(z.get("sumup_geb", 0))),
-            r_(f"TWINT-Gebühren ({pct(z.get('twint_rate', 0.013))})", "− " + chf(z.get("twint_geb", 0))),
-            r_("Einnahmen netto", chf(z.get("einnahmen", res["umsatz"])), sub=True),
-            r_(bet_label, "− " + chf(res["beteiligung"])),
-        ]
-        netto_idx = 5
-    rows_sum += [
-        r_("Einkauf Getränke (inkl. Mitarbeiter/Gratis)", "− " + chf(res["getraenkeschuld"])),
-        r_("Miete", "− " + chf(z.get("miete", 0))),
-    ]
+        if res.get("einnahmen_label"):   # z.B. Eintritt ohne Kartenaufteilung
+            rows_sum.append(r_(res["einnahmen_label"], chf(res["umsatz"])))
+        else:
+            rows_sum += [
+                r_("Einnahmen R1-Konto — Karte (brutto)", chf(res["card_total"])),
+                r_("Einnahmen R1-Konto — TWINT (brutto)", chf(z.get("twint_brutto", res["cash_total"]))),
+            ]
+        if res.get("bar_nutzung"):   # Bargeld blieb bei der Nutzung: zaehlt nur fuer die Beteiligung
+            rows_sum.append(r_("Bargeld — bereits bei der Nutzung (nur für Umsatzbeteiligung)",
+                               "(" + chf(res["bar_nutzung"]) + ")"))
+        for lbl, betrag in res.get("extern", []):   # z.B. Ticketing direkt an die Nutzung
+            rows_sum.append(r_(lbl, "(" + chf(betrag) + ")"))
+        if z.get("sumup_geb", 0) or z.get("twint_geb", 0) or not res.get("einnahmen_label"):
+            rows_sum += [
+                r_(f"SumUp-Gebühren ({pct(z.get('sumup_rate', 0.01))})", NEG + chf(z.get("sumup_geb", 0))),
+                r_(f"TWINT-Gebühren ({pct(z.get('twint_rate', 0.013))})", NEG + chf(z.get("twint_geb", 0))),
+            ]
+        rows_sum.append(r_("Einnahmen netto", chf(z.get("einnahmen", res["umsatz"])), sub=True))
+        netto_idx = len(rows_sum) - 1
+        rows_sum.append(r_(bet_label, NEG + chf(res["beteiligung"])))
+    if not hat_einnahmen and res.get("beteiligung", 0) > 0:
+        rows_sum.append(r_("Umsatzbeteiligung", NEG + chf(res["beteiligung"])))
+    if res.get("rows"):
+        rows_sum.append(r_("Einkauf Getränke (inkl. Mitarbeiter/Gratis)", NEG + chf(res["getraenkeschuld"])))
+    rows_sum.append(r_("Miete", NEG + chf(z.get("miete", 0))))
     if z.get("reinigung", 0):
-        rows_sum.append(r_("Reinigung", "− " + chf(z["reinigung"])))
+        rows_sum.append(r_("Reinigung", NEG + chf(z["reinigung"])))
     st = Table(rows_sum, colWidths=[W*0.72, W*0.28])
     n = len(rows_sum)
     style = [("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -654,7 +667,7 @@ def write_pdf(res, meta, path, zahlen=None):
     # TOTAL-Zeile: positiv = Ueberweisung an die Nutzung, negativ = Nachzahlung an R1
     ausz = z.get("auszahlung", 0)
     if ausz < 0:
-        tot_label, tot_val = "NACHZAHLUNG DER NUTZUNG AN R1", "CHF " + chf(-ausz)
+        tot_label, tot_val = meta.get("total_label", "NACHZAHLUNG DER NUTZUNG AN R1"), "CHF " + chf(-ausz)
     else:
         tot_label, tot_val = "ÜBERWEISUNG AN DIE NUTZUNG", "CHF " + chf(ausz)
     total = Table([[Paragraph(tot_label,
@@ -673,29 +686,89 @@ def write_pdf(res, meta, path, zahlen=None):
     el += [Spacer(1, 2), total]
 
     # ---- Detail Getraenke-Einkauf ----------------------------------------
+    if not res.get("rows"):
+        doc.build(el)
+        return path
     el += [Spacer(1, 10), Paragraph("DETAIL — GETRÄNKE-EINKAUF", label), Spacer(1, 3)]
-    data = [[Paragraph("PRODUKT", label), Paragraph("MENGE", lblR),
-             Paragraph("EK / STK", lblR), Paragraph("BETRAG", lblR)]]
-    for row in res["rows"]:
-        data.append([Paragraph(row["name"], body),
-                     Paragraph(f"{row['qty']:g}", bodyR),
-                     Paragraph("—" if row["unknown"] else chf(row["ek"]), bodyR),
-                     Paragraph(chf(row["line"]), bodyR)])
-    data.append([Paragraph("Einkauf Getränke — Summe", big), Paragraph("", bodyR),
-                 Paragraph("", bodyR), Paragraph(chf(res["getraenkeschuld"]), bigR)])
-    dt = Table(data, colWidths=[W*0.58, W*0.14, W*0.14, W*0.14])
-    dstyle = [("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-              ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
-              ("LINEBELOW", (0, 0), (-1, 0), 1, HAIR),
-              ("LINEABOVE", (0, -1), (-1, -1), 1, HAIR)]
-    for i in range(1, len(data) - 1):
-        if i == len(data) - 2:   # direkt über der Summe liegt bereits die blaue Linie
-            continue
-        dstyle.append(("LINEBELOW", (0, i), (-1, i), 0.25, colors.HexColor("#E4E4F0")))
-    dt.setStyle(TableStyle(dstyle))
-    el += [dt]
+    def make_data(fs):
+        b = S(f"dd{fs}", parent=body, fontSize=fs, leading=fs + 2.5)
+        bR = S(f"ddr{fs}", parent=b, alignment=TA_RIGHT)
+        d = [[Paragraph("PRODUKT", label), Paragraph("MENGE", lblR),
+              Paragraph("EK / STK", lblR), Paragraph("BETRAG", lblR)]]
+        for row in res["rows"]:
+            d.append([Paragraph(row["name"], b),
+                      Paragraph(f"{row['qty']:g}", bR),
+                      Paragraph("—" if row["unknown"] else chf(row["ek"]), bR),
+                      Paragraph(chf(row["line"]), bR)])
+        d.append([Paragraph("Einkauf Getränke — Summe", big), Paragraph("", bR),
+                  Paragraph("", bR), Paragraph(chf(res["getraenkeschuld"]), bigR)])
+        return d
+    data = make_data(9.5)
+    def detail_table(pad):
+        dt = Table(data, colWidths=[W*0.58, W*0.14, W*0.14, W*0.14], repeatRows=1)
+        dstyle = [("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                  ("TOPPADDING", (0, 0), (-1, -1), pad), ("BOTTOMPADDING", (0, 0), (-1, -1), pad),
+                  ("LINEBELOW", (0, 0), (-1, 0), 1, HAIR),
+                  ("LINEABOVE", (0, -1), (-1, -1), 1, HAIR),
+                  # Summenzeile nie allein auf eine neue Seite
+                  ("NOSPLIT", (0, max(1, len(data) - 3)), (-1, -1))]
+        for i in range(1, len(data) - 1):
+            if i == len(data) - 2:   # direkt über der Summe liegt bereits die blaue Linie
+                continue
+            dstyle.append(("LINEBELOW", (0, i), (-1, i), 0.25, colors.HexColor("#E4E4F0")))
+        dt.setStyle(TableStyle(dstyle))
+        return dt
 
-    doc.build(el)
+    def detail_twocol(fs):
+        """Letzte Stufe: Detailliste in zwei Spalten nebeneinander, Summe darunter."""
+        b = S(f"dc{fs}", parent=body, fontSize=fs, leading=fs + 2)
+        bR = S(f"dcr{fs}", parent=b, alignment=TA_RIGHT)
+        lb = S(f"lc{fs}", parent=label, fontSize=fs - 1)
+        lbR = S(f"lcr{fs}", parent=lb, alignment=TA_RIGHT)
+        gap = 6*mm
+        cw = (W - gap) / 2
+        def half(rows):
+            d = [[Paragraph("PRODUKT", lb), Paragraph("MENGE", lbR),
+                  Paragraph("EK", lbR), Paragraph("BETRAG", lbR)]]
+            for row in rows:
+                d.append([Paragraph(row["name"], b), Paragraph(f"{row['qty']:g}", bR),
+                          Paragraph("—" if row["unknown"] else chf(row["ek"]), bR),
+                          Paragraph(chf(row["line"]), bR)])
+            t_ = Table(d, colWidths=[cw*0.49, cw*0.17, cw*0.14, cw*0.20])
+            st_ = [("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                   ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                   ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+                   ("LINEBELOW", (0, 0), (-1, 0), 1, HAIR)]
+            for i in range(1, len(d)):
+                st_.append(("LINEBELOW", (0, i), (-1, i), 0.25, colors.HexColor("#E4E4F0")))
+            t_.setStyle(TableStyle(st_))
+            return t_
+        rws = res["rows"]; mid = (len(rws) + 1) // 2
+        both = Table([[half(rws[:mid]), "", half(rws[mid:])]], colWidths=[cw, gap, cw])
+        both.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                  ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                                  ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        tot = Table([[Paragraph("Einkauf Getränke — Summe", big), Paragraph(chf(res["getraenkeschuld"]), bigR)]],
+                    colWidths=[W*0.7, W*0.3])
+        tot.setStyle(TableStyle([("LINEABOVE", (0, 0), (-1, 0), 1, HAIR),
+                                 ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+        return [both, Spacer(1, 2), tot]
+
+    # Ziel: eine Seite. Erst Zeilen verdichten, dann zweispaltig, dann kleinere Schrift.
+    head_el = list(el)
+    stufen = [("t", 2.5, 9.5), ("t", 2.0, 9.5), ("t", 1.5, 9.5), ("t", 1.0, 9.5),
+              ("c", 0, 9), ("c", 0, 8), ("c", 0, 7)]
+    for art, pad, fs in stufen:
+        if art == "t":
+            data = make_data(fs)
+            el = head_el + [detail_table(pad)]
+        else:
+            el = head_el + detail_twocol(fs)
+        doc = SimpleDocTemplate(path, pagesize=A4, topMargin=16*mm, bottomMargin=14*mm,
+                                leftMargin=18*mm, rightMargin=18*mm, title="Abrechnung")
+        doc.build(el)
+        if doc.page <= 1:
+            break
     return path
 
 
@@ -1188,11 +1261,15 @@ def auto_run(args, cfg, once=True):
             tx = fetch_transactions(s, von, now)
         except Exception as e:
             print(f"[{now:%H:%M}] API-Fehler: {e}")
+            if once:
+                # Lauf als fehlgeschlagen markieren -> GitHub schickt eine Warn-Mail
+                raise SystemExit(f"SumUp-API nicht erreichbar oder Schluessel ungueltig: {e}")
             tx = []
         state = load_state(state_path)
         done_ids = set(state.get("abgerechnet", []))
         events = cluster_events(tx, gap_hours=gap)
         neu = 0
+        mail_fehler = False
         for ev in events:
             first_t, last_t = ev[0][0], ev[-1][0]
             ev_id = last_t.isoformat()
@@ -1219,15 +1296,20 @@ def auto_run(args, cfg, once=True):
                           [paths["eventblatt"], paths["xlsx"], paths["pdf"]])
                 print(f"  ✉ Mail versendet an {(cfg.get('email') or {}).get('to')}")
             except Exception as e:
+                # Nicht als erledigt markieren -> naechster Lauf versucht es erneut
                 print(f"  ⚠ Mailversand fehlgeschlagen: {e} "
-                      f"(Dateien liegen in {args.out})")
+                      f"(Dateien liegen in {args.out}) - wird beim naechsten Lauf wiederholt")
+                mail_fehler = True
+                continue
             done_ids.add(ev_id)
             state["abgerechnet"] = sorted(done_ids)[-200:]
             save_state(state_path, state)
             neu += 1
-        if neu == 0:
+        if neu == 0 and not mail_fehler:
             print(f"[{dt.datetime.now():%d.%m %H:%M}] Kein neues beendetes Event.")
         if once:
+            if mail_fehler:
+                raise SystemExit("Mindestens eine Abrechnung konnte nicht gemailt werden.")
             return
         import time
         time.sleep(15 * 60)
@@ -1256,8 +1338,8 @@ def main():
                     help="Automatik: beendete Events (>=4h Stille) abrechnen + mailen, dann Ende. Für cron.")
     ap.add_argument("--watch", action="store_true",
                     help="Wie --auto, aber als Dauerschleife (prüft alle 15 Min).")
-    ap.add_argument("--lookback-hours", type=float, default=72,
-                    help="Automatik: wie weit zurück nach Events gesucht wird (Default 72h).")
+    ap.add_argument("--lookback-hours", type=float, default=504,   # 21 Tage: verpasste Events werden nachgeholt
+                    help="Automatik: wie weit zurück nach Events gesucht wird (Default 504h = 21 Tage).")
     ap.add_argument("--catchup", action="store_true",
                     help="Einmalige Nachhol-Abrechnung für --von/--bis (alle Events darin).")
     ap.add_argument("--card-only", action="store_true",
