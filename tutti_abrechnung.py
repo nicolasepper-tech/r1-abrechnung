@@ -1294,7 +1294,7 @@ def auto_run(args, cfg, once=True):
                                f"{(zahlen or {}).get('auszahlung', 0):.2f}",
                           mail_body(name, res, zahlen),
                           [paths["eventblatt"], paths["xlsx"], paths["pdf"]])
-                print(f"  ✉ Mail versendet an {(cfg.get('email') or {}).get('to')}")
+                print(f"  ✉ Mail versendet an {(cfg.get('email') or {}).get('to') or os.environ.get('MAIL_TO')}")
             except Exception as e:
                 # Nicht als erledigt markieren -> naechster Lauf versucht es erneut
                 print(f"  ⚠ Mailversand fehlgeschlagen: {e} "
