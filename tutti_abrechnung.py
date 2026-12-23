@@ -1285,8 +1285,20 @@ def auto_run(args, cfg, once=True):
             twint = {"total": 0.0, "count": 0,
                      "note": "Auto-Modus: bar getippt = TWINT (Gebührenbasis)"}
             receipts_fn = lambda t: fetch_receipt_items(s, mid, t)
+            # Sonderwerte fuer einzelne Events aus overrides.json, z.B.
+            # {"Event_2026-12-17": {"reinigung": 50}} (Schluessel wie config["eventblatt"])
+            cfg_ev = cfg
+            try:
+                with open("overrides.json", encoding="utf-8") as f:
+                    ov = (json.load(f) or {}).get(name)
+            except (OSError, ValueError):
+                ov = None
+            if ov:
+                cfg_ev = dict(cfg)
+                cfg_ev["eventblatt"] = {**(cfg.get("eventblatt") or {}), **ov}
+                print(f"  Sonderwerte fuer {name}: {ov}")
             res, zahlen, paths = run_event(
-                ev_tx, receipts_fn, ek, twint, cfg, name,
+                ev_tx, receipts_fn, ek, twint, cfg_ev, name,
                 first_t.astimezone().isoformat(), last_t.astimezone().isoformat(),
                 args.out, args.rate, event_date=lokal)
             try:

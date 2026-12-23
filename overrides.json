@@ -1,0 +1,4 @@
+{
+  "_hinweis": "Sonderwerte fuer einzelne Events. Schluessel = Eventname wie im Mail-Betreff. Moegliche Werte: reinigung, tagespauschale (Miete), sumup_fee_rate, twint_fee_rate.",
+  "Event_2026-12-17": {"reinigung": 50}
+}
